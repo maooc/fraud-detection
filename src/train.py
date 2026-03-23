@@ -1,72 +1,87 @@
-from __future__ import unicode_literals
+from __future__ import unicode_literals, print_function
 import logging
-import pandas as pd
-from sklearn.externals import joblib
-from sklearn.linear_model.logistic import LogisticRegression
-from sklearn.metrics.classification import (
-    recall_score, confusion_matrix,
-    precision_recall_fscore_support,
+import argparse
+from model_trainer import ModelTrainer, MODEL_CANDIDATES
+from settings import DATASET_FILENAME, MODEL_FILENAME, TRAINING_REPORT_FILENAME
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
-from sklearn.model_selection import GridSearchCV, train_test_split
-from sklearn.pipeline import Pipeline
-
-from settings import DATASET_FILENAME, MODEL_FILENAME
-
 logger = logging.getLogger('training')
 
-def main():
-    """ Find the best model to fit the dataset and save it into file """
-    # create a GridSearch object to find the best fitting model
-    grid_search = new_grid_search()
-    # run the search algorithm
-    run_grid_search(grid_search)
-    # save the best fitting model into FS
-    save_search_results(grid_search)
 
-
-def split_dataset():
-    """ Read and split dataset into train and test subsets """
-    df = pd.read_csv(DATASET_FILENAME, header=0)
-    X = df[df.columns[:-1]].as_matrix()
-    y = df[df.columns[-1]].as_matrix()
-    return train_test_split(X, y, test_size=0.2, random_state=42)
-
-def new_grid_search():
-    """ Create new GridSearch obj with models pipeline """
-    pipeline = Pipeline([
-        # TODO some smart preproc can be added here
-        (u"clf", LogisticRegression(class_weight="balanced")),
-    ])
-    search_params = {"clf__C": (1e-4, 1e-2, 1e0, 1e2, 1e4)}
-    return GridSearchCV(
-        estimator=pipeline,
-        param_grid=search_params,
-        scoring="recall_macro",
-        cv=10,
-        n_jobs=-1,
-        verbose=3,
+def parse_args():
+    parser = argparse.ArgumentParser(description='Train fraud detection models')
+    parser.add_argument(
+        '--models', '-m',
+        nargs='+',
+        choices=list(MODEL_CANDIDATES.keys()),
+        default=list(MODEL_CANDIDATES.keys()),
+        help='Models to train (default: all)'
     )
+    parser.add_argument(
+        '--no-grid-search',
+        action='store_true',
+        help='Skip grid search and use default parameters'
+    )
+    parser.add_argument(
+        '--metric',
+        default='pr_auc',
+        choices=['pr_auc', 'roc_auc', 'f1', 'recall'],
+        help='Metric for selecting best model (default: pr_auc)'
+    )
+    parser.add_argument(
+        '--single-model',
+        choices=list(MODEL_CANDIDATES.keys()),
+        help='Train only a single model (skip comparison)'
+    )
+    return parser.parse_args()
 
-def run_grid_search(grid_search, show_evaluation=True):
-    """ Run the GridSearch algorithm and compute evaluation metrics """
-    X_train, X_test, y_train, y_test = split_dataset()
 
-    grid_search.fit(X_train, y_train)
-    # for key, value in grid_search.cv_results_.items():
-    #     print key, value
+def main():
+    args = parse_args()
+    
+    trainer = ModelTrainer(
+        dataset_filename=DATASET_FILENAME,
+        model_filename=MODEL_FILENAME,
+        training_report_filename=TRAINING_REPORT_FILENAME
+    )
+    
+    logger.info("Loading and splitting dataset...")
+    trainer.load_and_split_data()
+    
+    if args.single_model:
+        logger.info("Training single model: %s", args.single_model)
+        result, model = trainer.train_single_model(
+            args.single_model,
+            perform_grid_search=not args.no_grid_search
+        )
+        trainer.best_model_name = args.single_model
+    else:
+        logger.info("Training models: %s", args.models)
+        trained_models = trainer.train_all_models(
+            model_keys=args.models,
+            perform_grid_search=not args.no_grid_search
+        )
+        
+        logger.info("Selecting best model based on %s...", args.metric)
+        best_key, best_score = trainer.select_best_model(metric=args.metric)
+        model = trained_models[best_key]
+    
+    logger.info("Saving best model...")
+    trainer.save_best_model(model)
+    
+    logger.info("Generating training report...")
+    report = trainer.generate_training_report()
+    
+    trainer.print_comparison_summary()
+    
+    logger.info("Training completed successfully!")
+    logger.info("Best model: %s", trainer.best_model_name)
+    
+    return report
 
-    predictions = grid_search.predict(X_test)
-
-    if show_evaluation:
-        logger.debug("macro_recall: %s", recall_score(y_test, predictions, average="macro"))
-        logger.debug(precision_recall_fscore_support(y_test, predictions))
-        logger.debug(confusion_matrix(y_test, predictions))
-
-def save_search_results(grid_search):
-    """ Serialize model into file """
-    joblib.dump(grid_search.best_estimator_, MODEL_FILENAME)
-    # then load it like this:
-    # clf = joblib.load(model_dump_filename)
 
 if __name__ == "__main__":
     main()
